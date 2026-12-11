@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +91,8 @@ import top.yukonga.miuix.kmp.icon.icons.Search
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.MiuixPopupUtil.Companion.dismissPopup
 
+private const val LOCAL_PATH_PREFERENCE = "pathOrUrl"
+
 @OptIn(ExperimentalHazeApi::class)
 @Composable
 fun PayloadDumperApp(viewModel: PayloadDumperViewModel) {
@@ -109,8 +112,17 @@ fun PayloadDumperApp(viewModel: PayloadDumperViewModel) {
     val coroutineScope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val pathOrUrl =
-        rememberSaveable { mutableStateOf(PreferencesUtil().perfGet("pathOrUrl") ?: "") }
+    val preferences = remember { PreferencesUtil() }
+    var localPath by remember {
+        mutableStateOf(
+            preferences.perfGet(LOCAL_PATH_PREFERENCE)?.takeUnless { it.isValidUrl() }.orEmpty()
+        )
+    }
+    LaunchedEffect(preferences) {
+        if (preferences.perfGet(LOCAL_PATH_PREFERENCE)?.isValidUrl() == true) {
+            preferences.perfRemove(LOCAL_PATH_PREFERENCE)
+        }
+    }
     val partitionInfoList by viewModel.cachePartitionInfoList.collectAsState()
     val allPartitionInfoList by viewModel.allPartitionInfoList.collectAsState()
     val archiveInfo = viewModel.archiveInfo.collectAsState()
@@ -139,9 +151,7 @@ fun PayloadDumperApp(viewModel: PayloadDumperViewModel) {
     // [showInput] controls the whole section (shown after "Change OTA link or file"), this one only
     // the text field inside it.
     var showUrlField by rememberSaveable { mutableStateOf(false) }
-    // Draft of the URL being typed. The committed value stays in [pathOrUrl] (persisted) until a
-    // successful parse, so an abandoned/edited draft never becomes the parsed input by accident.
-    var urlDraft by rememberSaveable { mutableStateOf("") }
+    val urlDraft by viewModel.urlDraft.collectAsState()
 
     // Pick an OTA ZIP / payload.bin via SAF and remember the content Uri directly (no all-files
     // access needed).
@@ -153,10 +163,9 @@ fun PayloadDumperApp(viewModel: PayloadDumperViewModel) {
                 runCatching {
                     AppContextUtil.context.contentResolver.takePersistableUriPermission(it, flags)
                 }
-                pathOrUrl.value = it.toString()
-                PreferencesUtil().perfSet("pathOrUrl", pathOrUrl.value)
-                // A picked file replaces the URL flow; hide the text field so the input section
-                // (and the "Change OTA link or file" action) is restored next time.
+                localPath = it.toString()
+                preferences.perfSet(LOCAL_PATH_PREFERENCE, localPath)
+                viewModel.updateUrlDraft("")
                 showUrlField = false
             }
         }
@@ -304,7 +313,7 @@ fun PayloadDumperApp(viewModel: PayloadDumperViewModel) {
                             .padding(horizontal = 12.dp)
                             .padding(top = 12.dp)
                     ) {
-                        if (showInput) {
+                        if (showInput || payload.value == null) {
                             Card(
                                 modifier = Modifier.padding(bottom = 12.dp)
                             ) {
@@ -344,7 +353,6 @@ fun PayloadDumperApp(viewModel: PayloadDumperViewModel) {
                                     title = stringResource(R.string.from_url),
                                     onClick = {
                                         // Reveal the inline URL field in place; no dialog, no navigation.
-                                        urlDraft = pathOrUrl.value
                                         showUrlField = true
                                     }
                                 )
@@ -353,7 +361,7 @@ fun PayloadDumperApp(viewModel: PayloadDumperViewModel) {
                             // One input + parse area: the URL field in link mode, or the picked
                             // file in local mode, with the parse button in the same card so input
                             // and submit are a single interaction.
-                            if (showUrlField || pathOrUrl.value.isNotEmpty()) {
+                            if (showUrlField || localPath.isNotEmpty()) {
                                 Card(
                                     modifier = Modifier.padding(bottom = 12.dp),
                                     insideMargin = PaddingValues(horizontal = 12.dp)
@@ -365,7 +373,7 @@ fun PayloadDumperApp(viewModel: PayloadDumperViewModel) {
                                                 .padding(top = 12.dp)
                                                 .padding(bottom = 12.dp),
                                             value = urlDraft,
-                                            onValueChange = { urlDraft = it },
+                                            onValueChange = viewModel::updateUrlDraft,
                                             // Long OTA links with query strings wrap instead of
                                             // scrolling out of view; the value is stored verbatim,
                                             // never split or rewritten.
@@ -380,7 +388,7 @@ fun PayloadDumperApp(viewModel: PayloadDumperViewModel) {
                                             modifier = Modifier
                                                 .padding(top = 12.dp)
                                                 .padding(bottom = 12.dp),
-                                            text = pathOrUrl.value,
+                                            text = localPath,
                                             style = MiuixTheme.textStyles.body1,
                                             fontWeight = FontWeight.Medium
                                         )
@@ -396,7 +404,7 @@ fun PayloadDumperApp(viewModel: PayloadDumperViewModel) {
                                         onClick = {
                                             if (viewModel.isParsing.value) return@TextButton
                                             val parsingUrl = showUrlField
-                                            val input = if (parsingUrl) urlDraft else pathOrUrl.value
+                                            val input = if (parsingUrl) urlDraft else localPath
                                             if (input.isBlank() || (parsingUrl && !input.isValidUrl())) {
                                                 Toast.makeText(
                                                     AppContextUtil.context,
@@ -411,8 +419,8 @@ fun PayloadDumperApp(viewModel: PayloadDumperViewModel) {
                                             coroutineScope.launch {
                                                 viewModel.parsePayload(input) {
                                                     if (parsingUrl) {
-                                                        pathOrUrl.value = input
-                                                        PreferencesUtil().perfSet("pathOrUrl", input)
+                                                        localPath = ""
+                                                        preferences.perfRemove(LOCAL_PATH_PREFERENCE)
                                                     }
                                                     selection = emptySet()
                                                     showInput = false
@@ -453,8 +461,9 @@ fun PayloadDumperApp(viewModel: PayloadDumperViewModel) {
                                     // Reset to the neutral input section: clear the committed source
                                     // so an old URL/file is never silently reused, and let the user
                                     // pick local or link again.
-                                    pathOrUrl.value = ""
-                                    PreferencesUtil().perfSet("pathOrUrl", "")
+                                    localPath = ""
+                                    preferences.perfRemove(LOCAL_PATH_PREFERENCE)
+                                    viewModel.updateUrlDraft("")
                                     showUrlField = false
                                     showInput = true
                                 }

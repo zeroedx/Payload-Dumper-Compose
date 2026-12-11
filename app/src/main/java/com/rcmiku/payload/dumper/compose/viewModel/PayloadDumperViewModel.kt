@@ -53,6 +53,9 @@ class PayloadDumperViewModel(application: Application) : AndroidViewModel(applic
     private val _search = MutableStateFlow("")
     val search: StateFlow<String> = _search
 
+    private val _urlDraft = MutableStateFlow("")
+    val urlDraft: StateFlow<String> = _urlDraft
+
     private val _isParsing = MutableStateFlow(false)
 
     /** Whether a parse operation is currently in progress (drives the progress indicator). */
@@ -71,6 +74,7 @@ class PayloadDumperViewModel(application: Application) : AndroidViewModel(applic
                 }
                 // The result and source images belong to the previous payload until parsing succeeds.
                 _search.value = ""
+                _urlDraft.value = ""
                 sourceImages.closeAll()
                 sourceImages.clear()
                 _sourceImagePartitions.value = emptySet()
@@ -117,6 +121,10 @@ class PayloadDumperViewModel(application: Application) : AndroidViewModel(applic
 
     fun updateSearch(partitionName: String) {
         _search.value = partitionName
+    }
+
+    fun updateUrlDraft(url: String) {
+        _urlDraft.value = url
     }
 
     // --- Old partition images (delta OTA) ---------------------------------------------------
